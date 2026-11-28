@@ -40,6 +40,7 @@ for try in 1 2 3; do apk update && break; sleep 10; done
 
 apk_add \
 	alpine-base openrc busybox-openrc util-linux e2fsprogs e2fsprogs-extra parted \
+	dosfstools \
 	dropbear dropbear-scp openssh-sftp-server \
 	wpa_supplicant wireless-regdb iw dhcpcd \
 	ca-certificates tzdata curl minisign procps \

@@ -4,10 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Weekly: rebuild when the kernel or this repository changed, or when the
-  # last release is a month old (to pick up Alpine security updates)
+  # Nightly at 05:00 UTC (midnight or 01:00 US Eastern, before hotspots'
+  # default 03:00 local update hour):
+  # release when the kernel or this repository changed, when the M17
+  # packages changed and the last release is a week old (hotspots update
+  # those in place without a new image, so they needn't reboot for them
+  # every night), or when the last release is a month old (Alpine
+  # security updates)
   schedule:
-    - cron: '0 3 * * 1'
+    - cron: '0 5 * * *'
   # A manual run always builds and releases
   workflow_dispatch:
     inputs:
@@ -82,7 +87,7 @@ jobs:
           echo "M17 packages: ${built_m17:-?}"
           echo "         now: ${latest_m17:-?}"
           if [ -z "$built_kernel" ] || [ "$built_kernel" != "$latest_kernel" ] \
-             || [ "$built_m17" != "$latest_m17" ] \
+             || { [ "$built_m17" != "$latest_m17" ] && [ "$age_days" -ge 7 ]; } \
              || [ "$built_commit" != "${{ github.sha }}" ] || [ "$age_days" -ge 30 ]; then
             echo "release=true" >> "$GITHUB_OUTPUT"
           else

@@ -115,7 +115,7 @@ To change the settings later, edit `/var/lib/m17os/autoupdate.conf` (`AUTO_UPDAT
 
 ## Building
 
-Images are built by GitHub Actions on arm64 runners ([`.github/workflows/build.yml`](.github/workflows/build.yml)): on every push and pull request (as a check), weekly when the kernel or an M17 package changes or the last release is a month old, and on demand. Releases are named `YYYY.MM.DD.N`.
+Images are built by GitHub Actions on arm64 runners ([`.github/workflows/build.yml`](.github/workflows/build.yml)): on every push and pull request (as a check), nightly when the kernel or this repository changed (an M17 package change counts once the last release is a week old: hotspots update those in place) or the last release is a month old, and on demand. Releases are named `YYYY.MM.DD.N`.
 
 To build locally you need Linux (arm64, or x86 with qemu-user-static and binfmt) and root:
 

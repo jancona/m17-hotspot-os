@@ -79,6 +79,25 @@ getent passwd ntp >/dev/null && ok || fail "no ntp user for the ntpd service"
 [ -x /usr/lib/ssh/sftp-server ] && ok || fail "no sftp-server, so scp to the hotspot fails"
 grep -q 'rc-service ntpd status' /usr/lib/dhcpcd/dhcpcd-hooks/30-time-sync && ok || fail "time-sync hook not updated"
 
+section "Boot partition checked at boot"
+# OpenRC's fsck service runs "fsck -A -p" before localmount; without
+# fsck.vfat the boot partition was skipped, and a power cut left it dirty
+# for good (seen 2026-11-28)
+[ -x /sbin/fsck.vfat ] || [ -x /usr/sbin/fsck.vfat ] && ok || fail "no fsck.vfat (dosfstools)"
+awk '$2 == "/boot/firmware" { print $4, $6 }' /etc/fstab | grep -q 'flush.* 2$' && ok || \
+	fail "/boot/firmware in fstab: $(awk '$2 == "/boot/firmware"' /etc/fstab)"
+# A FAT volume marked dirty, as a power cut leaves it, is repaired by the
+# same "fsck -p" the boot runs: exit 1, "repaired"
+dd if=/dev/zero of=/tmp/boot.img bs=1M count=32 2>/dev/null
+mkfs.vfat -F 16 /tmp/boot.img >/dev/null
+# FAT16's dirty flag: bit 0 of byte 0x25 in the boot sector
+printf '\001' | dd of=/tmp/boot.img bs=1 seek=37 conv=notrunc 2>/dev/null
+fsck.vfat -p /tmp/boot.img >/tmp/fsck-vfat.log 2>&1
+check "dirty FAT repaired" 1 "$?"
+fsck.vfat -n /tmp/boot.img >/dev/null 2>&1
+check "FAT clean afterwards" 0 "$?"
+rm -f /tmp/boot.img
+
 section "Users and permissions"
 id m17 | grep -q wheel && ok || fail "m17 not in wheel"
 id m17-gateway | grep -q dialout && id m17-gateway | grep -q spi && id m17-gateway | grep -q gpio && ok || \

@@ -40,6 +40,25 @@ check "older"           no  "$(vt 2026.11.16.1 2026.11.17.1)"
 check "extra field"     yes "$(vt 2026.11.17.1 2026.11.17)"
 check "garbage is zero" no  "$(vt abc 2026.1.1.1)"
 
+# Releases rolled back from
+(
+	ROLLED_BACK_FILE="$T/rb/m17os/rolled-back"
+	rolled_back_when 2026.12.01.1 && fail "rolled_back_when with no file" || ok
+	rolled_back_record 2026.12.01.1 || fail "rolled_back_record"
+	check "recorded" "$(date +%Y-%m-%d)" "$(rolled_back_when 2026.12.01.1)"
+	rolled_back_when 2026.12.01 && fail "rolled_back_when matched a prefix" || ok
+	rolled_back_when 2026.12.02.1 && fail "rolled_back_when matched another version" || ok
+	rolled_back_record 2026.12.01.1
+	check "recorded once" 1 "$(grep -c '^2026.12.01.1 ' "$ROLLED_BACK_FILE")"
+	i=0; while [ $i -lt 25 ]; do rolled_back_record "2027.1.1.$i"; i=$((i + 1)); done
+	check "kept to 20" 20 "$(wc -l < "$ROLLED_BACK_FILE" | tr -d ' ')"
+	rolled_back_when 2027.1.1.24 >/dev/null && ok || fail "latest entry trimmed"
+	rolled_back_forget 2027.1.1.24
+	rolled_back_when 2027.1.1.24 && fail "rolled_back_forget" || ok
+	rolled_back_when 2027.1.1.23 >/dev/null && ok || fail "rolled_back_forget dropped another entry"
+	rolled_back_forget 2099.1.1.1 || fail "forgetting an unknown version"
+)
+
 # ── bootslot.sh ──────────────────────────────────────────────────────
 FW="$T/fw"
 mkdir -p "$FW/overlays"
@@ -170,10 +189,16 @@ mkdir -p "$AU/bin" "$AU/state"
 cat > "$AU/upgrade" <<EOF
 #!/bin/sh
 echo "\$*" >> "$AU/upgrade.calls"
-case "\$1" in
-	--check) if [ -f "$AU/os-available" ]; then echo "Available:  2099.1.1.1 (2099-01-01)"; exit 0; fi; exit 1 ;;
-	--install) exit 0 ;;
+case "\$*" in
+	"--auto --check")
+		if [ -f "$AU/os-skipped" ]; then echo "Skipped:    2099.1.1.1 (this hotspot rolled back from it on 2099-01-02)"; exit 1; fi
+		if [ -f "$AU/os-available" ]; then echo "Available:  2099.1.1.1 (2099-01-01)"; exit 0; fi; exit 1 ;;
+	--check)
+		[ -f "$AU/os-skipped" ] && echo "Rolled back: 2099.1.1.1 on 2099-01-02; automatic updates skip it"
+		if [ -f "$AU/os-available" ] || [ -f "$AU/os-skipped" ]; then echo "Available:  2099.1.1.1 (2099-01-01)"; exit 0; fi; exit 1 ;;
+	"--auto --install") exit 0 ;;
 esac
+exit 2
 EOF
 cat > "$AU/bin/reboot" <<EOF
 #!/bin/sh
@@ -213,18 +238,18 @@ if [ "$(id -u)" -eq 0 ]; then
 	rm -f "$AU/dash.log"
 	touch "$AU/os-available"
 	check "dry run with an OS update" 0 "$(au --dry-run)"
-	check "dry run: checked only" "--check;" "$(calls upgrade)"
+	check "dry run: checked only" "--auto --check;" "$(calls upgrade)"
 	check "dry run result" available "$(result)"
 
 	check "--now installs the OS update" 0 "$(au --now)"
-	check "--now: check then install" "--check;--install;" "$(calls upgrade)"
+	check "--now: check then install" "--auto --check;--auto --install;" "$(calls upgrade)"
 	check "--now reboots" "reboot;" "$(calls reboot)"
 	check "install result" installed "$(result)"
 	grep -q 'installed OS release 2099.1.1.1' "$AU/events.log" && ok || fail "install not in the event log"
 
 	printf '%s\n' "{\"time\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":\"RF\",\"subtype\":\"Voice Start\"}" > "$AU/dash.log"
 	check "busy gateway: no install" 0 "$(au --now)"
-	check "busy: check only" "--check;" "$(calls upgrade)"
+	check "busy: check only" "--auto --check;" "$(calls upgrade)"
 	check "busy: no reboot" "" "$(calls reboot)"
 	check "busy result" busy "$(result)"
 	rm -f "$AU/dash.log"
@@ -238,7 +263,7 @@ if [ "$(id -u)" -eq 0 ]; then
 	printf 'AUTO_UPDATE=notify\nUPDATE_HOUR=%s\n' "$hour" > "$AU/state/autoupdate.conf"
 	rm -f "$AU/state/autoupdate.day"
 	check "cron notify" 0 "$(au)"
-	check "notify: check only" "--check;" "$(calls upgrade)"
+	check "notify: check only" "--auto --check;" "$(calls upgrade)"
 	check "notify result" available "$(result)"
 	check "cron runs once a day" 0 "$(au)"
 	check "second run: nothing" "" "$(calls upgrade)"
@@ -298,6 +323,27 @@ if [ "$(id -u)" -eq 0 ]; then
 	grep -qx 'The M17 packages are up to date' "$AU/out" && ok || fail "--packages up to date: $(cat "$AU/out")"
 	grep -q 'Everything is up to date' "$AU/out" && fail "--packages claims the OS is up to date" || ok
 	rm -f "$AU/os-available"
+
+	# A release this hotspot rolled back from: skipped, said so, and the
+	# packages are still updated
+	touch "$AU/os-skipped" "$AU/pkg-available"
+	check "skipped release" 0 "$(au --now)"
+	check "skipped: checked only" "--auto --check;" "$(calls upgrade)"
+	check "skipped: no reboot" "" "$(calls reboot)"
+	case "$(calls apk)" in *"upgrade -q m17-gateway"*) ok ;; *) fail "skipped release: packages not upgraded: $(calls apk)" ;; esac
+	check "skipped: package result" updated "$(result)"
+	grep -qx 'OS_SKIPPED=2099.1.1.1' "$AU/state/autoupdate.status" && ok || fail "no OS_SKIPPED in the status: $(cat "$AU/state/autoupdate.status")"
+	grep -q 'skipped OS release 2099.1.1.1: this hotspot rolled back from it on 2099-01-02' "$AU/events.log" && ok ||
+		fail "skip not in the event log: $(tail -2 "$AU/events.log")"
+	rm -f "$AU/pkg-available"
+	au --now >/dev/null
+	grep -q 'Everything is up to date' "$AU/out" && fail "claims everything is up to date with a skipped release" || ok
+	# --check (the admin pages) still offers it, saying it was rolled back
+	au --check >/dev/null
+	grep -qx 'OS_AVAILABLE=2099.1.1.1' "$AU/out" && grep -qx 'OS_ROLLED_BACK=2099-01-02' "$AU/out" && ok ||
+		fail "--check with a rolled-back release: $(cat "$AU/out")"
+	check "--check: without --auto" "--check;" "$(calls upgrade)"
+	rm -f "$AU/os-skipped"
 
 	# A clock before the build date: skip
 	printf 'Build Date: 2999-01-01\n' > "$AU/release"
@@ -682,6 +728,71 @@ touch "$GC/old"
 out=$(printf '[General]\nCallsign=W1AW\n' | gc gateway-config-save 2>&1); st=$?
 check "old gateway can't check" "2 admin-helper: this m17-gateway can't check settings; update it first" "$st $out"
 check "old gateway: nothing saved" "Callsign=N1ADJ" "$(ini | tail -n 1)"
+
+# ── m17os-rollback and m17os-upgrade: releases rolled back from ──────
+RB="$T/rbk"
+mkdir -p "$RB/fw/slotA" "$RB/fw/slotB" "$RB/bin" "$RB/tmp"
+: > "$RB/fw/slotA/cmdline.txt"
+: > "$RB/fw/slotB/cmdline.txt"
+rb_env() { # rb_env CMD ARGS - run a tool with the sandbox's boot partition and stand-ins
+	PATH="$RB/bin:$PATH" M17OS_LIB="$LIB" M17OS_FW_DIR="$RB/fw" M17OS_EVENT_LOG="$RB/events.log" \
+		M17OS_ROLLED_BACK="$RB/rolled-back" M17OS_CONF="$RB/m17os.conf" M17OS_RELEASE="$RB/release" \
+		M17OS_TMP="$RB/tmp" "$@"
+}
+rb_slots() { # rb_slots ACTIVE PREVIOUS PENDING A_VERSION B_VERSION
+	printf '[all]\nos_prefix=slot%s/\n' "$1" > "$RB/fw/config.txt"
+	printf 'ACTIVE_SLOT=%s\nPREVIOUS_SLOT=%s\nPENDING=%s\nBOOT_TRIES=0\nSLOT_A_VERSION="%s"\nSLOT_B_VERSION="%s"\n' \
+		"$1" "$2" "$3" "$4" "$5" > "$RB/fw/slot.conf"
+}
+# Stand-ins: wget serves $RB/manifest and fails anything else
+cat > "$RB/bin/wget" <<EOF
+#!/bin/sh
+while [ \$# -gt 1 ]; do [ "\$1" = -O ] && out="\$2"; shift; done
+case "\$1" in */manifest.txt) cp "$RB/manifest" "\$out" ;; *) exit 1 ;; esac
+EOF
+cat > "$RB/bin/apk" <<'EOF'
+#!/bin/sh
+echo aarch64
+EOF
+chmod +x "$RB/bin/"*
+printf 'UPDATE_URL=http://updates.invalid\nMANIFEST_FILE=manifest.txt\nRELEASE_PUBKEY=\n' > "$RB/m17os.conf"
+printf 'm17-hotspot-os\nVersion: 2026.11.27.2\n' > "$RB/release"
+rb_manifest() { printf 'VERSION=%s\nROOTFS_FILENAME=rootfs.tar.xz\nROOTFS_SHA256=%s\nARCH=aarch64\n' "$1" \
+	0000000000000000000000000000000000000000000000000000000000000000 > "$RB/manifest"; }
+up() { rb_env sh "$BIN/m17os-upgrade" "$@" > "$RB/out" 2>&1; echo $?; }
+if [ "$(id -u)" -eq 0 ]; then
+	# The watchdog's rollback from a failed new release records it
+	rb_slots B A true 2026.11.27.2 2026.12.01.1
+	rb_env sh "$BIN/m17os-rollback" >/dev/null 2>&1 || fail "m17os-rollback"
+	check "rolled back to A" "os_prefix=slotA/" "$(grep '^os_prefix=' "$RB/fw/config.txt")"
+	check "rollback recorded" "2026.12.01.1 $(date +%Y-%m-%d)" "$(cat "$RB/rolled-back" 2>/dev/null)"
+	grep -q 'automatic updates will skip 2026.12.01.1' "$RB/events.log" && ok || fail "rollback record not in the event log"
+	# Rolling "back" to the newer slot records nothing about the older one
+	rb_env sh "$BIN/m17os-rollback" >/dev/null 2>&1 || fail "m17os-rollback to the newer slot"
+	check "roll forward records nothing" 1 "$(wc -l < "$RB/rolled-back" | tr -d ' ')"
+	rb_slots A B false 2026.11.27.2 2026.12.01.1
+
+	rb_manifest 2026.12.01.1
+	check "--check offers it" 0 "$(up --check)"
+	grep -q '^Rolled back: 2026.12.01.1 on ' "$RB/out" && ok || fail "--check doesn't mention the rollback: $(cat "$RB/out")"
+	check "--auto --check skips it" 1 "$(up --auto --check)"
+	grep -q '^Skipped:    2026.12.01.1 (this hotspot rolled back from it on ' "$RB/out" && ok || fail "--auto --check: $(cat "$RB/out")"
+	check "--auto --install refuses it" 2 "$(up --auto --install)"
+	grep -q 'rolled back from 2026.12.01.1' "$RB/out" && ok || fail "--auto --install: $(cat "$RB/out")"
+	# By hand it goes ahead (the stand-in download then fails) and the
+	# record stays until an install succeeds
+	check "--install tries it" 2 "$(up --install)"
+	grep -q '^Installing 2026.12.01.1, which this hotspot rolled back from' "$RB/out" && ok || fail "--install: $(cat "$RB/out")"
+	grep -q '^2026.12.01.1 ' "$RB/rolled-back" && ok || fail "a failed install dropped the record"
+	# A newer release is installed automatically
+	rb_manifest 2026.12.02.1
+	check "--auto --check: newer release" 0 "$(up --auto --check)"
+	grep -q '^Skipped\|^Rolled back' "$RB/out" && fail "newer release flagged: $(cat "$RB/out")" || ok
+	check "--auto with no action" 2 "$(up --auto)"
+	check "two actions" 2 "$(up --check --install)"
+else
+	echo "skip: m17os-rollback and m17os-upgrade tests need root"
+fi
 
 # ── boot watchdog: counting and the rollback message ─────────────────
 wd() { # wd TRIES MAX: run the watchdog's start() for a pending slot; prints its log

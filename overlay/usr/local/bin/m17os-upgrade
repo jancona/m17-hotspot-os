@@ -5,6 +5,12 @@
 #
 # Exit codes: 0 = success (--check: update available), 1 = --check: up to
 # date, 2 = error. Errors must not use 1 or callers will read "up to date".
+#
+# --auto (m17os-autoupdate) skips a release this hotspot rolled back from
+# (see rolled_back_when in version.sh): --check reports it as "Skipped:"
+# and exits 1, --install refuses it. Without --auto, as from the admin
+# pages, it can be installed deliberately; --check adds a "Rolled back:"
+# line, and a successful install takes it off the list.
 
 set -e
 
@@ -16,11 +22,23 @@ TMP_DIR="${M17OS_TMP:-/data/tmp}"
 die() { echo "Error: $*" >&2; exit 2; }
 
 usage() {
-	echo "Usage: m17os-upgrade [--check | --install]"
+	echo "Usage: m17os-upgrade [--auto] --check | --install"
 	echo "  --check    Check for an available update"
 	echo "  --install  Download and install the update to the inactive slot"
+	echo "  --auto     Skip a release this hotspot rolled back from (automatic updates)"
 	exit 2
 }
+
+AUTO=false
+ACTION=""
+for arg in "$@"; do
+	case "$arg" in
+		--auto) AUTO=true ;;
+		--check|--install) [ -z "$ACTION" ] || usage; ACTION="$arg" ;;
+		*) usage ;;
+	esac
+done
+[ -n "$ACTION" ] || usage
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root"
 [ -f "$OS_CONF" ] || die "$OS_CONF not found"
@@ -119,6 +137,14 @@ check_update() {
 	echo "Target:     slot $INACTIVE_SLOT (partition $INACTIVE_PART)"
 
 	if [ -z "$CURRENT_VER" ] || version_gt "$VERSION" "$CURRENT_VER"; then
+		if when=$(rolled_back_when "$VERSION"); then
+			if $AUTO; then
+				echo "Skipped:    $VERSION (this hotspot rolled back from it on ${when:-?})"
+				echo "Status:     no update to install automatically"
+				return 1
+			fi
+			echo "Rolled back: $VERSION on ${when:-?}; automatic updates skip it"
+		fi
 		echo "Status:     update available"
 		return 0
 	fi
@@ -137,6 +163,10 @@ install_update() {
 	if [ -n "$CURRENT_VER" ] && ! version_gt "$VERSION" "$CURRENT_VER"; then
 		echo "Already running $CURRENT_VER; $VERSION is not newer."
 		exit 0
+	fi
+	if when=$(rolled_back_when "$VERSION"); then
+		$AUTO && die "this hotspot rolled back from $VERSION on ${when:-?}; automatic updates skip it"
+		echo "Installing $VERSION, which this hotspot rolled back from on ${when:-?}."
 	fi
 
 	ROOTFS_FILE="$TMP_DIR/$ROOTFS_FILENAME"
@@ -204,14 +234,18 @@ install_update() {
 	set_active_slot "$INACTIVE_SLOT" || die "could not update config.txt"
 
 	slot_event "upgrade: installed $VERSION to slot $INACTIVE_SLOT (from slot $PREVIOUS_SLOT, $(current_version))"
+	# Installed deliberately: if it fails again, the rollback records it again
+	if [ -n "$when" ]; then
+		rolled_back_forget "$VERSION" || true
+		slot_event "upgrade: $VERSION had been rolled back from on $when; installed anyway"
+	fi
 	echo ""
 	echo "Update $VERSION installed to slot $INACTIVE_SLOT."
 	echo "Reboot to activate it. If it fails to come up healthy, the system"
 	echo "returns to slot $PREVIOUS_SLOT automatically."
 }
 
-case "$1" in
+case "$ACTION" in
 	--check)   check_update ;;
 	--install) install_update ;;
-	*)         usage ;;
 esac

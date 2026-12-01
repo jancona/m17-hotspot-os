@@ -15,6 +15,8 @@ die() { echo "Error: $*" >&2; exit 1; }
 
 # shellcheck source=../lib/m17os/bootslot.sh
 . "$LIB_DIR/bootslot.sh"
+# shellcheck source=../lib/m17os/version.sh
+. "$LIB_DIR/version.sh"
 
 read_slot_conf || die "$SLOT_CONF not found"
 
@@ -43,6 +45,17 @@ BOOT_TRIES=0
 write_slot_conf
 
 slot_event "rollback: switched from slot $PREVIOUS_SLOT to slot $ACTIVE_SLOT"
+
+# Leaving a newer release: automatic updates mustn't put it straight back.
+# (Rolling "back" to the newer slot is not a verdict on the older one.)
+case "$PREVIOUS_SLOT" in A) LEFT="$SLOT_A_VERSION" TO="$SLOT_B_VERSION" ;; *) LEFT="$SLOT_B_VERSION" TO="$SLOT_A_VERSION" ;; esac
+if [ -n "$LEFT" ] && { [ -z "$TO" ] || version_gt "$LEFT" "$TO"; }; then
+	if rolled_back_record "$LEFT"; then
+		slot_event "rollback: automatic updates will skip $LEFT; a newer release will still be installed"
+	else
+		slot_event "rollback: could not record $LEFT in $ROLLED_BACK_FILE; automatic updates may install it again"
+	fi
+fi
 echo "Rollback to slot $ACTIVE_SLOT complete."
 
 if $FORCE; then

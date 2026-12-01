@@ -11,6 +11,8 @@
 #                                    recording nothing (the admin pages'
 #                                    "Check for updates"): KEY=VALUE lines
 #                                    OS_AVAILABLE= / OS_CURRENT= / OS_ERROR=
+#                                    (and OS_ROLLED_BACK=DATE if this
+#                                    hotspot rolled back from that release)
 #                                    and PACKAGES_AVAILABLE= /
 #                                    PACKAGES_CURRENT= / PACKAGES_ERROR=
 #        m17os-autoupdate --packages update the M17 packages now, as --now
@@ -29,8 +31,9 @@
 #
 # Each run, OS release first: if m17os-upgrade finds a newer signed
 # release, it is installed to the other slot and the hotspot reboots into
-# it (the A/B health check and rollback take it from there). Otherwise the
-# M17 packages (m17-gateway, m17-web, firmware) are upgraded from
+# it (the A/B health check and rollback take it from there). A release
+# this hotspot rolled back from is skipped (m17os-upgrade --auto), until a
+# newer one comes out or it is installed by hand. Otherwise the M17 packages (m17-gateway, m17-web, firmware) are upgraded from
 # the m17-apk repository. Other Alpine packages and the kernel are left to
 # OS releases: a kernel upgraded with apk would not match the slot's boot
 # files. Nothing is installed while the gateway is busy.
@@ -91,9 +94,10 @@ esac
 say() { echo "$*"; }
 event() { slot_event "autoupdate: $*"; say "$*"; }
 # status KEY=VALUE... - record the run's results for m17-web
+# (empty arguments are left out)
 status() {
 	mkdir -p "$STATE_DIR"
-	{ echo "TIME=$(date '+%Y-%m-%d %H:%M:%S %Z')"; for kv in "$@"; do echo "$kv"; done; } > "$STATUS.tmp" &&
+	{ echo "TIME=$(date '+%Y-%m-%d %H:%M:%S %Z')"; for kv in "$@"; do if [ -n "$kv" ]; then echo "$kv"; fi; done; } > "$STATUS.tmp" &&
 		mv "$STATUS.tmp" "$STATUS"
 }
 
@@ -163,6 +167,12 @@ if [ "$MODE" = check ]; then
 			v=$(echo "$os_out" | sed -n 's/^Available:[[:space:]]*\([^ ]*\).*/\1/p')
 			say "System version ${v:-?} is available"
 			echo "OS_AVAILABLE=$v"
+			# "Rolled back: 2026.12.01.1 on 2026-12-01; automatic updates skip it"
+			rb=$(echo "$os_out" | sed -n 's/^Rolled back:.* on \([^;]*\);.*/\1/p')
+			if [ -n "$rb" ]; then
+				say "This hotspot rolled back from it on $rb, so automatic updates skip it"
+				echo "OS_ROLLED_BACK=$rb"
+			fi
 			;;
 		1)
 			say "The system version is current"
@@ -198,13 +208,22 @@ fi
 # (not with --packages: an OS release has its own controls, and reboots)
 os_rc=1
 os_available=""
+os_skipped=""
 if [ "$MODE" != packages ]; then
-	os_out=$("$UPGRADE" --check 2>&1)
+	os_out=$("$UPGRADE" --auto --check 2>&1)
 	os_rc=$?
 fi
 [ "$MODE" = packages ] || case $os_rc in
 	0) os_available=$(echo "$os_out" | sed -n 's/^Available:[[:space:]]*\([^ ]*\).*/\1/p') ;;
-	1) ;;
+	1)
+		# "Skipped:    2026.12.01.1 (this hotspot rolled back from it on 2026-12-01)"
+		skip=$(echo "$os_out" | sed -n 's/^Skipped:[[:space:]]*//p')
+		if [ -n "$skip" ]; then
+			os_skipped=${skip%% *}
+			why=$(echo "$skip" | sed -n 's/^[^(]*(\(.*\))$/\1/p')
+			event "skipped OS release $os_skipped: ${why:-it was rolled back from}; a newer release will still be installed"
+		fi
+		;;
 	*)
 		why=$(echo "$os_out" | grep -m1 -i error)
 		event "OS update check failed: ${why:-$(echo "$os_out" | tail -n 1)}"
@@ -222,7 +241,7 @@ if [ -n "$os_available" ]; then
 		status RESULT=busy OS_AVAILABLE="$os_available"
 		exit 0
 	fi
-	if "$UPGRADE" --install; then
+	if "$UPGRADE" --auto --install; then
 		event "installed OS release $os_available; rebooting"
 		status RESULT=installed OS_INSTALLED="$os_available"
 		sync
@@ -237,41 +256,41 @@ fi
 # ── M17 packages ──────────────────────────────────────────────────────
 if ! package_updates; then
 	event "package index update failed"
-	status RESULT=failed REASON=apk-update
+	status RESULT=failed REASON=apk-update "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 1
 fi
 if [ -z "$installed" ]; then
-	status RESULT=current
+	status RESULT=current "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 0
 fi
 if [ -z "$pending" ]; then
 	if [ "$MODE" = packages ]; then
 		say "The M17 packages are up to date"
-	elif [ "$os_rc" -eq 1 ]; then
+	elif [ "$os_rc" -eq 1 ] && [ -z "$os_skipped" ]; then
 		say "Everything is up to date"
 	fi
-	status RESULT=current
+	status RESULT=current "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 0
 fi
 summary=$(summarize "$pending")
 if ! $install_mode; then
 	event "package updates available (not installed: policy $AUTO_UPDATE, mode $MODE): $summary"
-	status RESULT=available PACKAGES_AVAILABLE="$summary"
+	status RESULT=available PACKAGES_AVAILABLE="$summary" "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 0
 fi
 if ! wait_idle; then
 	event "package updates not installed: the gateway stayed busy"
-	status RESULT=busy PACKAGES_AVAILABLE="$summary"
+	status RESULT=busy PACKAGES_AVAILABLE="$summary" "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 0
 fi
 # shellcheck disable=SC2086
 if ! apk upgrade -q $installed; then
 	event "package updates failed to install: $summary"
-	status RESULT=failed PACKAGES_AVAILABLE="$summary"
+	status RESULT=failed PACKAGES_AVAILABLE="$summary" "${os_skipped:+OS_SKIPPED=$os_skipped}"
 	exit 1
 fi
 event "updated packages: $summary"
-status RESULT=updated PACKAGES_UPDATED="$summary"
+status RESULT=updated PACKAGES_UPDATED="$summary" "${os_skipped:+OS_SKIPPED=$os_skipped}"
 
 # Restart what changed. The gateway was idle a moment ago.
 # $pending has one "name version" per line; match on the names alone

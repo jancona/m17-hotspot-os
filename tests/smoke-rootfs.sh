@@ -79,6 +79,42 @@ getent passwd ntp >/dev/null && ok || fail "no ntp user for the ntpd service"
 [ -x /usr/lib/ssh/sftp-server ] && ok || fail "no sftp-server, so scp to the hotspot fails"
 grep -q 'rc-service ntpd status' /usr/lib/dhcpcd/dhcpcd-hooks/30-time-sync && ok || fail "time-sync hook not updated"
 
+section "Accounts that own files on /data keep their IDs"
+# Every account in accounts.conf has its fixed ID
+ACCOUNTS=/usr/share/m17os/accounts.conf
+while IFS=: read -r kind name id group home gecos; do
+	case "$kind" in
+		group) check "group $name" "$name:$id" "$(awk -F: -v n="$name" '$1 == n { print $1 ":" $3 }' /etc/group)" ;;
+		user)
+			gid=$(awk -F: -v n="$group" '$1 == n { print $3 }' /etc/group)
+			check "user $name" "$name:$id:$gid" "$(awk -F: -v n="$name" '$1 == n { print $1 ":" $3 ":" $4 }' /etc/passwd)"
+			;;
+	esac
+done < "$ACCOUNTS"
+# Whatever goes onto /data (the persisted directories, seeded from these)
+# belongs to root, a fixed account, a static one (below 100) or a regular
+# user (1000 and up): a system account the packages numbered (100-999)
+# could move in a later release
+fixed_uids=" $(awk -F: '$1 == "user" { printf "%s ", $3 }' "$ACCOUNTS")"
+fixed_gids=" $(awk -F: '$1 == "group" { printf "%s ", $3 }' "$ACCOUNTS")"
+persisted=$(sed -n 's/^ENSURE_DIRS="\(.*\)"/\1/p' /etc/init.d/m17os-bindmounts)
+[ -n "$persisted" ] && ok || fail "no ENSURE_DIRS in m17os-bindmounts"
+for dir in $persisted; do
+	[ -d "/$dir" ] || continue
+	find "/$dir" -xdev -exec stat -c '%u %g %n' {} + | while read -r u g path; do
+		for id in "u $u" "g $g"; do
+			n=${id#? }
+			if [ "$n" -lt 100 ] || [ "$n" -gt 999 ]; then continue; fi
+			case "${id%% *}" in
+				u) list=$fixed_uids ;;
+				g) list=$fixed_gids ;;
+			esac
+			case "$list" in *" $n "*) ;; *) fail "$path: ${id%% *}id $n is not a fixed account (accounts.conf)" ;; esac
+		done
+	done
+done
+ok
+
 section "Boot partition checked at boot"
 # OpenRC's fsck service runs "fsck -A -p" before localmount; without
 # fsck.vfat the boot partition was skipped, and a power cut left it dirty

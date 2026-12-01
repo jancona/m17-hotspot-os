@@ -38,6 +38,23 @@ apk_add() {
 
 for try in 1 2 3; do apk update && break; sleep 10; done
 
+# ── Fixed IDs for the accounts that own files on /data ───────────────
+# Created before any package, so the packages' adduser and addgroup find
+# them and a new account elsewhere can't move their IDs (see the file).
+ACCOUNTS=/usr/share/m17os/accounts.conf
+[ -f "$ACCOUNTS" ] || { echo "$ACCOUNTS missing" >&2; exit 1; }
+while IFS=: read -r kind name id group home gecos; do
+	case "$kind" in
+		group)
+			grep -q "^$name:" /etc/group || addgroup -S -g "$id" "$name"
+			;;
+		user)
+			grep -q "^$name:" /etc/passwd ||
+				adduser -S -D -H -u "$id" -G "$group" -h "$home" -s /sbin/nologin -g "$gecos" "$name"
+			;;
+	esac
+done < "$ACCOUNTS"
+
 apk_add \
 	alpine-base openrc busybox-openrc util-linux e2fsprogs e2fsprogs-extra parted \
 	dosfstools \

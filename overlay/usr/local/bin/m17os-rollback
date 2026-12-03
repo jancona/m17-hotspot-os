@@ -56,6 +56,17 @@ if [ -n "$LEFT" ] && { [ -z "$TO" ] || version_gt "$LEFT" "$TO"; }; then
 		slot_event "rollback: could not record $LEFT in $ROLLED_BACK_FILE; automatic updates may install it again"
 	fi
 fi
+
+# Back to a release from before m17-gateway and m17-web had fixed IDs:
+# give their files on /data the old IDs again (see move-ids)
+IDS_MOVED="${M17OS_DATA:-/data}/m17os/ids-moved"
+if [ -s "$IDS_MOVED" ] && { [ -z "$TO" ] || version_gt "$(cat "$IDS_MOVED")" "$TO"; }; then
+	if "${M17OS_MOVE_IDS:-/usr/local/libexec/m17os/move-ids}" back; then
+		slot_event "rollback: files on /data have the account IDs of ${TO:-the previous release} again"
+	else
+		slot_event "rollback: could not move files on /data back to the old account IDs"
+	fi
+fi
 echo "Rollback to slot $ACTIVE_SLOT complete."
 
 if $FORCE; then

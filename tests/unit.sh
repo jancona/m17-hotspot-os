@@ -790,6 +790,57 @@ if [ "$(id -u)" -eq 0 ]; then
 	grep -q '^Skipped\|^Rolled back' "$RB/out" && fail "newer release flagged: $(cat "$RB/out")" || ok
 	check "--auto with no action" 2 "$(up --auto)"
 	check "two actions" 2 "$(up --check --install)"
+
+	# ── move-ids: the one-time move to the fixed account IDs ──
+	MV="$T/move"
+	MOVE_IDS="$REPO_DIR/overlay/usr/local/libexec/m17os/move-ids"
+	mkdir -p "$MV/data/var/lib/m17-web" "$MV/data/etc/m17-gateway" "$MV/data/log/m17-gateway" "$MV/bin"
+	mv_file() { touch "$MV/data/$2"; chown "$1" "$MV/data/$2"; }
+	chown 104:108 "$MV/data/var/lib/m17-web"
+	mv_file 104:108 var/lib/m17-web/admin-password
+	mv_file 103:107 etc/m17-gateway/m17-gateway.ini
+	mv_file 103:106 log/m17-gateway/dashboard.log
+	mv_file 0:0 log/m17os-events.log
+	mv_file 1000:1000 home-file
+	ln -s admin-password "$MV/data/var/lib/m17-web/link"
+	chown -h 104:108 "$MV/data/var/lib/m17-web/link"
+	owners() { (cd "$MV/data" && find . -xdev ! -type d ! -path "./m17os/*" -exec stat -c '%u:%g %n' {} + | sort | tr '\n' ' '); }
+	before=$(owners)
+	# A stand-in for id: the rootfs's m17-gateway has the ID in $MV/gw-uid
+	cat > "$MV/bin/id" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "-u m17-gateway" ] && exec cat "$MV/gw-uid"
+exec /usr/bin/id "\$@"
+EOF
+	chmod +x "$MV/bin/id"
+	printf 'm17-hotspot-os\nVersion: 2026.12.03.1\n' > "$MV/release"
+	mv_env() { PATH="$MV/bin:$PATH" M17OS_DATA="$MV/data" M17OS_RELEASE="$MV/release" M17OS_MOVE_IDS="$MOVE_IDS" "$@"; }
+	# A rootfs with the old IDs leaves /data alone
+	echo 103 > "$MV/gw-uid"
+	mv_env sh "$MOVE_IDS" forward || fail "move-ids forward, old rootfs"
+	check "old rootfs: owners" "$before" "$(owners)"
+	[ -e "$MV/data/m17os/ids-moved" ] && fail "old rootfs: marker written" || ok
+	# The first rootfs with the new IDs moves them, once
+	echo 901 > "$MV/gw-uid"
+	mv_env sh "$MOVE_IDS" forward || fail "move-ids forward"
+	check "moved" "0:0 ./log/m17os-events.log 1000:1000 ./home-file 901:900 ./etc/m17-gateway/m17-gateway.ini 901:901 ./log/m17-gateway/dashboard.log 902:902 ./var/lib/m17-web/admin-password 902:902 ./var/lib/m17-web/link " "$(owners)"
+	check "marker" "2026.12.03.1" "$(cat "$MV/data/m17os/ids-moved")"
+	check "directory moved" "902:902" "$(stat -c %u:%g "$MV/data/var/lib/m17-web")"
+	mv_file 103:106 log/later
+	mv_env sh "$MOVE_IDS" forward || fail "move-ids forward again"
+	check "only once" "103:106" "$(stat -c %u:%g "$MV/data/log/later")"
+	rm "$MV/data/log/later"
+	moved=$(owners)
+	# Rolling back to a release with the new IDs leaves them
+	rb_slots A B false 2026.12.03.1 2026.12.04.1
+	mv_env rb_env sh "$BIN/m17os-rollback" >/dev/null 2>&1 || fail "m17os-rollback, new IDs both sides"
+	check "rollback to new IDs: owners" "$moved" "$(owners)"
+	# Rolling back to the release before the move puts them back
+	rb_slots B A true 2026.12.01.2 2026.12.03.1
+	mv_env rb_env sh "$BIN/m17os-rollback" >/dev/null 2>&1 || fail "m17os-rollback to old IDs"
+	check "rollback to old IDs: owners" "$before" "$(owners)"
+	[ -e "$MV/data/m17os/ids-moved" ] && fail "rollback left the marker" || ok
+	grep -q 'account IDs of 2026.12.01.2 again' "$RB/events.log" && ok || fail "move back not in the event log"
 else
 	echo "skip: m17os-rollback and m17os-upgrade tests need root"
 fi

@@ -1,0 +1,63 @@
+#!/bin/sh
+# move-ids - move files on /data from the old account IDs to the fixed ones
+# Part of m17-hotspot-os.
+#
+# Usage: move-ids forward   (m17os-bindmounts, at boot, before any service)
+#        move-ids back      (m17os-rollback, when going back to an older release)
+#
+# Up to 2026.12.01.2, m17-gateway and m17-web had the IDs their packages
+# were given when the image was built (pinned there by accounts.conf). They
+# now have fixed IDs from a block the packages' adduser and addgroup don't
+# reach (see m17-gateway.pre-install in m17-apk), so their files on /data
+# must move once. "forward" does that on the first boot of a release with
+# the new IDs and records the release in $MARKER; "back" undoes it if that
+# release is rolled back, so the older one finds its files where it left
+# them.
+#
+# A one-time move: remove this, and its calls, once no hotspot can be on
+# (or roll back to) a release older than the move.
+
+set -e
+
+DATA="${M17OS_DATA:-/data}"
+MARKER="$DATA/m17os/ids-moved"
+OS_RELEASE="${M17OS_RELEASE:-/etc/m17os-release}"
+
+# old:new
+USER_IDS="103:901 104:902"         # m17-gateway, m17-web
+GROUP_IDS="106:901 107:900 108:902" # m17-gateway, m17-gateway-control, m17-web
+
+# move FROM TO - give each file owned by an ID in column FROM of the
+# tables above the ID in column TO
+move() {
+	for pair in $USER_IDS; do
+		from=$(echo "$pair" | cut -d: -f"$1")
+		to=$(echo "$pair" | cut -d: -f"$2")
+		find "$DATA" -xdev -user "$from" -exec chown -h "$to" {} +
+	done
+	for pair in $GROUP_IDS; do
+		from=$(echo "$pair" | cut -d: -f"$1")
+		to=$(echo "$pair" | cut -d: -f"$2")
+		find "$DATA" -xdev -group "$from" -exec chgrp -h "$to" {} +
+	done
+}
+
+case "$1" in
+	forward)
+		[ -e "$MARKER" ] && exit 0
+		# Only a rootfs that has the new IDs
+		[ "$(id -u m17-gateway 2>/dev/null)" = 901 ] || exit 0
+		move 1 2
+		mkdir -p "$(dirname "$MARKER")"
+		sed -n 's/^Version: //p' "$OS_RELEASE" 2>/dev/null > "$MARKER"
+		;;
+	back)
+		[ -e "$MARKER" ] || exit 0
+		move 2 1
+		rm -f "$MARKER"
+		;;
+	*)
+		echo "Usage: move-ids forward|back" >&2
+		exit 2
+		;;
+esac

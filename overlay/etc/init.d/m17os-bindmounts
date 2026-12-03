@@ -24,6 +24,10 @@ depend() {
 }
 
 start() {
+	# Once: files written before m17-gateway and m17-web had fixed IDs
+	/usr/local/libexec/m17os/move-ids forward ||
+		ewarn "Could not move files on /data to the new account IDs"
+
 	ebegin "Bind mounting persistent /data directories"
 
 	for dir in $ENSURE_DIRS; do

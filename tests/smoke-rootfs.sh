@@ -80,23 +80,15 @@ getent passwd ntp >/dev/null && ok || fail "no ntp user for the ntpd service"
 grep -q 'rc-service ntpd status' /usr/lib/dhcpcd/dhcpcd-hooks/30-time-sync && ok || fail "time-sync hook not updated"
 
 section "Accounts that own files on /data keep their IDs"
-# Every account in accounts.conf has its fixed ID
-ACCOUNTS=/usr/share/m17os/accounts.conf
-while IFS=: read -r kind name id group home gecos; do
-	case "$kind" in
-		group) check "group $name" "$name:$id" "$(awk -F: -v n="$name" '$1 == n { print $1 ":" $3 }' /etc/group)" ;;
-		user)
-			gid=$(awk -F: -v n="$group" '$1 == n { print $3 }' /etc/group)
-			check "user $name" "$name:$id:$gid" "$(awk -F: -v n="$name" '$1 == n { print $1 ":" $3 ":" $4 }' /etc/passwd)"
-			;;
-	esac
-done < "$ACCOUNTS"
+# m17-apk's packages create them with fixed IDs from the 900 block, which
+# move-ids also expects
+check "group m17-gateway-control" "m17-gateway-control:900" "$(getent group m17-gateway-control | cut -d: -f1,3)"
+check "user m17-gateway" "m17-gateway:901:901" "$(getent passwd m17-gateway | cut -d: -f1,3,4)"
+check "user m17-web" "m17-web:902:902" "$(getent passwd m17-web | cut -d: -f1,3,4)"
 # Whatever goes onto /data (the persisted directories, seeded from these)
-# belongs to root, a fixed account, a static one (below 100) or a regular
-# user (1000 and up): a system account the packages numbered (100-999)
-# could move in a later release
-fixed_uids=" $(awk -F: '$1 == "user" { printf "%s ", $3 }' "$ACCOUNTS")"
-fixed_gids=" $(awk -F: '$1 == "group" { printf "%s ", $3 }' "$ACCOUNTS")"
+# belongs to root, a static account (below 100), a fixed one (900-999) or
+# a regular user (1000 and up): an account a package numbered (100-899)
+# could have another ID in the next release
 persisted=$(sed -n 's/^ENSURE_DIRS="\(.*\)"/\1/p' /etc/init.d/m17os-bindmounts)
 [ -n "$persisted" ] && ok || fail "no ENSURE_DIRS in m17os-bindmounts"
 for dir in $persisted; do
@@ -104,12 +96,9 @@ for dir in $persisted; do
 	find "/$dir" -xdev -exec stat -c '%u %g %n' {} + | while read -r u g path; do
 		for id in "u $u" "g $g"; do
 			n=${id#? }
-			if [ "$n" -lt 100 ] || [ "$n" -gt 999 ]; then continue; fi
-			case "${id%% *}" in
-				u) list=$fixed_uids ;;
-				g) list=$fixed_gids ;;
-			esac
-			case "$list" in *" $n "*) ;; *) fail "$path: ${id%% *}id $n is not a fixed account (accounts.conf)" ;; esac
+			if [ "$n" -ge 100 ] && [ "$n" -le 899 ]; then
+				fail "$path: ${id%% *}id $n was numbered by a package; give the account a fixed ID (900-999)"
+			fi
 		done
 	done
 done

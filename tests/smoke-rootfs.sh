@@ -40,7 +40,12 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 section "Packages and boot files"
-for p in raspios-kernel-v8 raspios-kernel-2712 raspios-firmware nginx doas minisign avahi stm32flash \
+check "architecture" "$ALPINE_ARCH" "$(apk --print-arch)"
+case "$ALPINE_ARCH" in
+	armhf) kernels="raspios-kernel-v6 raspios-kernel-v8"; images="kernel.img kernel8.img" ;;
+	*) kernels="raspios-kernel-v8 raspios-kernel-2712"; images="kernel8.img kernel_2712.img" ;;
+esac
+for p in $kernels raspios-firmware nginx doas minisign avahi stm32flash \
 	m17-gateway m17-gateway-openrc m17-firmware-cc1200 m17-firmware-mmdvm-hs \
 	m17-firmware-mmdvm m17-sx1255-overlay m17-web m17-web-openrc; do
 	apk info -e "$p" >/dev/null && ok || fail "package $p not installed"
@@ -49,12 +54,13 @@ done
 for p in rpi-dashboard php84 php84-fpm; do
 	apk info -e "$p" >/dev/null && fail "package $p installed" || ok
 done
-for f in kernel8.img kernel_2712.img cmdline.txt overlays/genericstereoaudiocodec.dtbo; do
+for f in $images cmdline.txt overlays/genericstereoaudiocodec.dtbo; do
 	[ -e "/boot/firmware/$f" ] && ok || fail "/boot/firmware/$f missing"
 done
 ls /boot/firmware/start*.elf >/dev/null 2>&1 && ok || fail "GPU firmware (start*.elf) missing"
 ls /boot/firmware/bcm2710-rpi-zero-2-w.dtb /boot/firmware/bcm2712-rpi-5-b.dtb >/dev/null 2>&1 && ok || \
 	fail "device trees for Zero 2 W / Pi 5 missing"
+[ "$ALPINE_ARCH" != armhf ] || [ -f /boot/firmware/bcm2708-rpi-zero-w.dtb ] && ok || fail "device tree for Zero W missing"
 [ -L /lib/modules ] && [ -n "$(ls -A /lib/modules/)" ] && ok || fail "/lib/modules not populated"
 
 section "Services"
@@ -346,7 +352,14 @@ GW=$!
 sleep 2
 kill -0 "$GW" 2>/dev/null && ok || fail "test gateway exited: $(tail -2 /tmp/gw-test.log)"
 check "pgrep is procps" /usr/bin/pgrep "$(readlink -f "$(command -v pgrep)")"
-pidof m17-gateway >/dev/null && ok || fail "pidof does not find the gateway"
+# Under QEMU every process looks like qemu-arm, and pidof finds none of them
+sleep 60 & SLEEP=$!
+if pidof sleep >/dev/null; then
+	pidof m17-gateway >/dev/null && ok || fail "pidof does not find the gateway"
+else
+	echo "skipped: pidof can't find any program here (emulated)"
+fi
+kill "$SLEEP" 2>/dev/null
 kill "$GW" "$SOCAT" 2>/dev/null
 
 section "Signed releases (m17os-upgrade --check)"
@@ -542,8 +555,16 @@ check "bad update_hour ignored" "UPDATE_HOUR=4" "$(grep '^UPDATE_HOUR=' /var/lib
 # OS release is available; a dry run records it and installs nothing
 M17OS_DASHBOARD_LOG=/nonexistent sh /usr/local/bin/m17os-autoupdate --dry-run > /tmp/au-dry.log 2>&1
 check "dry run exit" 0 "$?"
-grep -q '^RESULT=available' /var/lib/m17os/autoupdate.status && ok || fail "dry run vs GitHub: $(cat /tmp/au-dry.log)"
-grep -q 'autoupdate: OS release' /data/log/m17os-events.log && ok || fail "dry run not in the event log"
+. /etc/m17os/m17os.conf
+released=$(wget -q -O - "$UPDATE_URL/$MANIFEST_FILE" | sed -n 's/^ARCH=//p')
+if [ "$released" = "$ALPINE_ARCH" ]; then
+	grep -q '^RESULT=available' /var/lib/m17os/autoupdate.status && ok || fail "dry run vs GitHub: $(cat /tmp/au-dry.log)"
+	grep -q 'autoupdate: OS release' /data/log/m17os-events.log && ok || fail "dry run not in the event log"
+else
+	# Releases are for another architecture: refused, and the log says why
+	grep -q "update is for $released, this system is $ALPINE_ARCH" /data/log/m17os-events.log && ok || \
+		fail "release for ${released:-?} not refused: $(cat /tmp/au-dry.log)"
+fi
 # With no OS update: the M17 packages against the real m17-apk repository
 printf '#!/bin/sh\nexit 1\n' > /tmp/no-os-update && chmod +x /tmp/no-os-update
 M17OS_UPGRADE=/tmp/no-os-update M17OS_DASHBOARD_LOG=/nonexistent sh /usr/local/bin/m17os-autoupdate --dry-run > /tmp/au-dry2.log 2>&1

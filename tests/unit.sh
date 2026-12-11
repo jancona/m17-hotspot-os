@@ -59,6 +59,27 @@ check "garbage is zero" no  "$(vt abc 2026.1.1.1)"
 	rolled_back_forget 2099.1.1.1 || fail "forgetting an unknown version"
 )
 
+# ── config.txt ───────────────────────────────────────────────────────
+# config_for FILTER... - the settings a Pi matching FILTERs ends up with
+# (the last value of each wins), as "key=value" lines
+config_for() {
+	awk -v filters=" all $* " '
+		/^\[/ { on = index(filters, " " substr($0, 2, length($0) - 2) " "); next }
+		BEGIN { on = 1; FS = "=" }
+		/^#/ || !NF || !on { next }
+		$1 == "dtoverlay" && ($1 in v) { $2 = v[$1] " " $2 }
+		{ v[$1] = $2 }
+		END { for (k in v) print k "=" v[k] }
+	' "$REPO_DIR/boot/config.txt"
+}
+check "Zero W kernel" "kernel=kernel.img" "$(config_for pi0 pi0w | grep '^kernel=')"
+check "Zero W is 32-bit" "arm_64bit=0" "$(config_for pi0 pi0w | grep '^arm_64bit=')"
+check "Zero 2 W kernel" "kernel=kernel8.img" "$(config_for pi0 pi0w pi02 | grep '^kernel=')"
+check "Zero 2 W is 64-bit" "arm_64bit=1" "$(config_for pi0 pi0w pi02 | grep '^arm_64bit=')"
+check "Zero 2 W overlays" "dtoverlay=miniuart-bt vc4-fkms-v3d" "$(config_for pi0 pi0w pi02 | grep '^dtoverlay=')"
+check "Pi 3 kernel" "kernel=kernel8.img" "$(config_for pi3 | grep '^kernel=')"
+check "Pi 3 is 64-bit" "arm_64bit=1" "$(config_for pi3 | grep '^arm_64bit=')"
+
 # ── bootslot.sh ──────────────────────────────────────────────────────
 FW="$T/fw"
 mkdir -p "$FW/overlays"

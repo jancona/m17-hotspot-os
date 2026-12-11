@@ -6,8 +6,11 @@
 # Usage: sudo scripts/build-image.sh VERSION OUTPUT_DIR
 #
 # Runs on a Linux host (Debian/Ubuntu tested) as root. Needs: parted,
-# losetup, mkfs.vfat, mkfs.ext4, curl, xz, zstd, git, rsync, and
-# qemu-user-static with binfmt support when the host isn't aarch64.
+# losetup, mkfs.vfat, mkfs.ext4, curl, xz, zstd, git, rsync, and, unless
+# the host can run ALPINE_ARCH's programs itself, QEMU registered with
+# binfmt_misc (docker/setup-qemu-action in CI, tonistiigi/binfmt locally).
+#
+# ALPINE_ARCH=armhf builds the 32-bit test image (see build.conf).
 #
 # Produces in OUTPUT_DIR:
 #   <name>-<version>.img.xz (+ .sha256)          full image, first install
@@ -107,14 +110,14 @@ echo "$ALPINE_SHA  $WORK/$ALPINE_FILE" | sha256sum -c - >/dev/null
 tar -xzf "$WORK/$ALPINE_FILE" -C "$ROOT"
 ALPINE_RELEASE=$(echo "$ALPINE_FILE" | sed -n 's/^alpine-minirootfs-\([0-9.]*\)-.*/\1/p')
 
-# Emulation for the chroot when the host isn't aarch64. binfmt's "F" flag
-# usually makes this unnecessary; the copy is harmless and removed later.
-QEMU=""
-if [ "$(uname -m)" != "aarch64" ]; then
-	QEMU=$(command -v qemu-aarch64-static || true)
-	[ -n "$QEMU" ] || { echo "qemu-aarch64-static is needed on a $(uname -m) host" >&2; exit 1; }
-	cp "$QEMU" "$ROOT/usr/bin/qemu-aarch64-static"
-fi
+# The setup runs the new system's own programs, if need be through QEMU
+# (registered with the "F" flag, so nothing is copied into the image).
+# For armhf QEMU acts as the Pi Zero W's CPU.
+[ "$ALPINE_ARCH" = armhf ] && export QEMU_CPU=arm1176
+chroot "$ROOT" /bin/true 2>/dev/null || {
+	echo "this $(uname -m) host can't run $ALPINE_ARCH programs: register QEMU with binfmt_misc" >&2
+	exit 1
+}
 
 # The M17 package repository's key: pinned in this repository, not
 # downloaded, so the build trusts exactly this key
@@ -134,6 +137,7 @@ cp "$REPO_DIR/scripts/setup-rootfs.sh" "$ROOT/tmp/setup-rootfs.sh"
 log "Configuring the root filesystem (chroot)"
 chroot "$ROOT" /usr/bin/env -i \
 	PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+	${QEMU_CPU:+QEMU_CPU="$QEMU_CPU"} \
 	ALPINE_VERSION="$ALPINE_VERSION" \
 	RASPINE_REPO="$RASPINE_REPO" \
 	M17_APK_REPO="$M17_APK_REPO" \
@@ -155,6 +159,9 @@ if [ -f "$REPO_DIR/keys/release.pub" ]; then
 else
 	log "No keys/release.pub: this image accepts unsigned OS updates"
 fi
+
+[ -z "$UPDATE_URL" ] || \
+	sed -i "s|^UPDATE_URL=.*|UPDATE_URL=\"$UPDATE_URL\"|" "$ROOT/etc/m17os/m17os.conf"
 
 # pkg_version NAME - the version of an installed package in the rootfs
 pkg_version() {
@@ -182,6 +189,11 @@ log "Setting up the boot partition"
 [ -n "$(ls -A "$ROOT/boot/firmware" 2>/dev/null)" ] || { echo "no files in /boot/firmware" >&2; exit 1; }
 cp -a "$ROOT/boot/firmware/." "$BOOT/"
 cp "$REPO_DIR/boot/config.txt" "$BOOT/config.txt"
+# RasPINE has no Pi 5 kernel for armhf; the common 64-bit one boots it
+[ "$ALPINE_ARCH" = armhf ] && sed -i 's/^kernel=kernel_2712\.img/kernel=kernel8.img/' "$BOOT/config.txt"
+for k in $(sed -n 's/^kernel=//p' "$BOOT/config.txt" | sort -u); do
+	[ -f "$BOOT/$k" ] || [ "$ALPINE_ARCH:$k" = aarch64:kernel.img ] || { echo "config.txt names $k, which isn't installed" >&2; exit 1; }
+done
 cp "$REPO_DIR/boot/m17-config.txt.sample" "$BOOT/m17-config.txt.sample"
 [ -f "$BOOT/cmdline.txt" ] || { echo "cmdline.txt missing" >&2; exit 1; }
 
@@ -206,7 +218,6 @@ cp -a "$ROOT/home/." "$DATA/home/"
 chmod 0700 "$DATA/m17os"
 
 # ── Rootfs tarball and manifest ──────────────────────────────────────
-[ -n "$QEMU" ] && rm -f "$ROOT/usr/bin/qemu-aarch64-static"
 ROOTFS="$BASENAME.rootfs.tar.xz"
 log "Creating $ROOTFS"
 tar -C "$ROOT" --numeric-owner --xattrs -cf - . | xz -T0 -6 > "$OUT_DIR/$ROOTFS"

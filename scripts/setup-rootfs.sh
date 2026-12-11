@@ -55,8 +55,15 @@ rm -rf /lib/firmware
 ln -s /usr/lib/firmware /lib/firmware
 rmdir /lib/modules 2>/dev/null || true
 ln -sfn /usr/lib/modules /lib/modules
-apk_add --force-overwrite \
-	raspios-firmware raspios-kernel-v8 raspios-kernel-2712
+# v8 is the 64-bit kernel, which also runs 32-bit programs: every Pi from
+# the Zero 2 W on uses it. armhf adds v6 for the original Zero W; RasPINE
+# has the Pi 5's own kernel (2712) only for aarch64.
+case "$(apk --print-arch)" in
+	armhf) kernels="raspios-kernel-v6 raspios-kernel-v8" ;;
+	*) kernels="raspios-kernel-v8 raspios-kernel-2712" ;;
+esac
+# shellcheck disable=SC2086  # one argument per package
+apk_add --force-overwrite raspios-firmware $kernels
 
 update-ca-certificates >/dev/null 2>&1 || true
 

@@ -1,0 +1,51 @@
+name: armhf test image
+
+# A 32-bit image that also runs on the original Pi Zero W, to try it out.
+# Only an artifact: nothing here is signed or released, so no hotspot
+# updates to it.
+on:
+  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: armhf-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ALPINE_ARCH: armhf
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm
+
+      - name: Root filesystem smoke test
+        run: sh tests/run-smoke.sh
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq parted dosfstools e2fsprogs curl xz-utils zstd git rsync fdisk util-linux binutils
+
+      - name: Build image
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          # Same numbering as a release, but N is the run number, so each
+          # test build is newer than the last
+          sudo --preserve-env=BUILD_COMMIT,ALPINE_ARCH scripts/build-image.sh \
+            "$(date -u +%Y.%m.%d).$GITHUB_RUN_NUMBER" out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: m17-hotspot-os-armhf-test
+          path: out/
+          retention-days: 30

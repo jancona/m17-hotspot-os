@@ -1,4 +1,4 @@
-# m17-hotspot-os /boot/firmware/config.txt (aarch64)
+# m17-hotspot-os /boot/firmware/config.txt
 # Based on RasPINE's aarch64 config.txt. See https://rptl.io/configtxt
 #
 # The blocks at the end are managed by m17-hotspot-os tools:
@@ -17,6 +17,17 @@ disable_splash=1
 enable_uart=1
 dtoverlay=miniuart-bt
 
+# The original Zero and Zero W: 32-bit only, so only armhf images boot
+# there. A Zero 2 W reads this section too (so [pi02] has no dtoverlay line:
+# overlays add up), then [pi02] replaces the other settings, so it has to
+# come later.
+[pi0]
+arm_64bit=0
+dtoverlay=vc4-fkms-v3d
+max_framebuffers=1
+gpu_mem=16
+kernel=kernel.img
+
 [pi3]
 dtoverlay=vc4-fkms-v3d
 max_framebuffers=1
@@ -30,7 +41,7 @@ gpu_mem=16
 kernel=kernel8.img
 
 [pi02]
-dtoverlay=vc4-fkms-v3d
+arm_64bit=1
 max_framebuffers=1
 gpu_mem=16
 kernel=kernel8.img

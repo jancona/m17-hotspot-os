@@ -117,12 +117,14 @@ To change the settings later, edit `/var/lib/m17os/autoupdate.conf` (`AUTO_UPDAT
 
 Images are built by GitHub Actions on arm64 runners ([`.github/workflows/build.yml`](.github/workflows/build.yml)): on every push and pull request (as a check), nightly when the kernel or this repository changed (an M17 package change counts once the last release is a week old: hotspots update those in place) or the last release is a month old, and on demand. Releases are named `YYYY.MM.DD.N`.
 
-To build locally you need Linux (arm64, or x86 with qemu-user-static and binfmt) and root:
+To build locally you need Linux (arm64, or another host with QEMU registered for arm64, see below) and root:
 
 ```bash
 sudo apt-get install parted dosfstools e2fsprogs curl xz-utils zstd git rsync fdisk util-linux binutils
 sudo scripts/build-image.sh 2026.11.17.1 out
 ```
+
+**armhf (testing only):** `ALPINE_ARCH=armhf` in the environment of `build-image.sh` or `tests/run-smoke.sh` builds or tests a 32-bit system that also runs on the original Pi Zero W (ARMv6). The [armhf test image](.github/workflows/armhf.yml) workflow builds one as a downloadable artifact, never as a release. Releases are aarch64 and `m17os-upgrade` refuses a release for another architecture, so an armhf hotspot gets package updates but no OS updates, unless `UPDATE_URL` (also from the environment) points it at a server of your own. Building needs QEMU registered for 32-bit ARM, for example with `docker run --rm --privileged tonistiigi/binfmt --install arm`.
 
 On a Mac, run the same thing in a privileged `debian:trixie` container (Docker or Colima). The Alpine version and the package repositories are set in [`build.conf`](build.conf). The M17 software's versions are set in [m17-apk](https://github.com/jancona/m17-apk); each release's `manifest.txt` lists the M17 packages it contains.
 
@@ -151,7 +153,7 @@ This repository signs its releases with the key in [`keys/release.pub`](keys/rel
 
 The A/B update system, boot configuration file and `/data` layout come from Pi-Star OS, renamed (`m17os-*`). Changes:
 
-- **aarch64**, so Zero 2 W and later only.
+- **aarch64**, so Zero 2 W and later only. (A 32-bit armhf image that also covers the original Zero W can be built for testing; it isn't released.)
 - **Health check hooks** in `/etc/m17os/health.d/` instead of a built-in Pi-Star MCP check.
 - **Reboot on a failed health check**, so a slot that boots but isn't healthy still gets rolled back.
 - **An interrupted upgrade is noticed.** `slot.conf` is written before `config.txt` switches slots. If power fails in between, the watchdog sees that the old slot booted and clears the pending state, instead of marking a slot that never ran as good.

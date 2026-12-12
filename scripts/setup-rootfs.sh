@@ -89,6 +89,11 @@ done
 for s in dropbear crond ntpd avahi-daemon nginx mosquitto m17-gateway m17-web m17os-netwatch m17os-health-check; do
 	rc-update add "$s" default
 done
+# setup-alpine normally adds these. Without mount-ro the root filesystem is
+# never made read-only, so every restart leaves its journal to be replayed.
+for s in killprocs savecache mount-ro; do
+	rc-update add "$s" shutdown
+done
 
 # ── System settings ──────────────────────────────────────────────────
 echo "$DEFAULT_HOSTNAME" > /etc/hostname

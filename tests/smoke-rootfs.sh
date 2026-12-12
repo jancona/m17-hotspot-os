@@ -64,6 +64,9 @@ done
 for s in dropbear crond ntpd avahi-daemon nginx m17-gateway m17-web m17os-health-check; do
 	[ -L "/etc/runlevels/default/$s" ] && ok || fail "$s not in default runlevel"
 done
+for s in killprocs savecache mount-ro; do
+	[ -L "/etc/runlevels/shutdown/$s" ] && ok || fail "$s not in shutdown runlevel"
+done
 
 # syslog starts after the clock and after m17os-config restores the
 # hostname and time zone, so its first lines carry neither the build time
